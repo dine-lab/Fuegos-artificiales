@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Fuegos artificiales de fin de año</title>
+<meta name="claude:search" content="Animación de fuegos artificiales sobre una ciudad de noche con reflejo en el agua. Un cohete sube, estalla en crisantemo, estallidos satélite y una lluvia dorada tipo sauce llorón, y termina con un mensaje de feliz año nuevo. Sirve como tarjeta de felicitación de fin de año.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#05060d}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;background:var(--bg)}
+body{display:flex;align-items:center;justify-content:center;overflow:hidden}
+canvas{width:min(100vw,100vh);height:min(100vw,100vh);display:block;max-width:100%;touch-action:none;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1080" aria-label="Fuegos artificiales sobre una ciudad nocturna"></canvas>
+<script>
+const FPS = 60, LENGTH = 18, BREAK = 3.5, CENTER = [540, 514];
+const W = 1080, HORIZON = 800;
+const TAU = Math.PI * 2;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const sceneC = document.createElement("canvas");
+sceneC.width = W; sceneC.height = HORIZON;
+const sx = sceneC.getContext("2d");
+
+// Random con semilla (equivale a Random(seed) de Python)
+function Random(seed) {
+  let s = seed >>> 0;
+  const r = () => { s += 0x6D2B79F5; let t = s; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  r.uniform = (a, b) => a + (b - a) * r();
+  return r;
+}
+
+// ---------- Datos fijos de la escena ----------
+const rng = Random(2027);
+const stars = Array.from({length: 120}, () => ({x: rng() * W, y: rng() * 520, r: rng() * 1.2 + .3, p: rng() * TAU}));
+const buildings = [];
+for (let x = -10; x < W;) {
+  const w = rng.uniform(36, 90), h = rng.uniform(50, 190);
+  const b = {x, w, h, win: []};
+  for (let wy = HORIZON - h + 10; wy < HORIZON - 8; wy += 14)
+    for (let wx = x + 7; wx < x + w - 9; wx += 12)
+      if (rng() < .45) b.win.push({x: wx, y: wy, p: rng() * TAU, on: rng() < .85});
+  buildings.push(b); x += w + rng.uniform(0, 6);
+}
+const palette = [[18, 1], [200, 1], [330, 1], [48, 1], [140, 1], [275, 1]];
+const satellites = Array.from({length: 6}, (_, i) => {
+  const a = -Math.PI / 2 + (i - 2.5) * 0.62 + (i % 2 ? .12 : -.12);
+  const rad = 210 + (i % 2) * 45;
+  return {x: CENTER[0] + Math.cos(a) * rad, y: CENTER[1] + Math.sin(a) * rad * .8,
+          delay: .55 + i * .5, life: 3.8, hue: palette[i][0], n: 64, size: 120 + (i % 3) * 15, seed: 40 + i};
+});
+const willow = Array.from({length: 34}, (_, i) => ({
+  a: (i / 34) * TAU + rng.uniform(-.06, .06), speed: rng.uniform(.75, 1.05), life: rng.uniform(9, 12)
+}));
+const petals = Array.from({length: 150}, (_, i) => ({
+  a: (i / 150) * TAU, v: rng.uniform(.82, 1), hue: i % 2 ? 40 : 18 + (i % 5) * 4
+}));
+
+// ---------- Utilidades de física ----------
+const gravity = (age, drag) => 260 * (age - (1 - Math.exp(-drag * age)) / drag) / drag * .06;
+const ascent = (c, T) => t => {
+  const k = Math.min(t / T, 1), e = 1 - Math.pow(1 - k, 2.2);
+  return [c[0] + Math.sin(t * 9) * 3 * (1 - k), HORIZON - (HORIZON - c[1]) * e];
+};
+const flame = k => .55 + .45 * Math.min(1, k * 1.6);
+
+// ---------- Cielo ----------
+const sky = {
+  city_lights(t) {
+    const g = sx.createLinearGradient(0, 0, 0, HORIZON);
+    g.addColorStop(0, "#03040a"); g.addColorStop(.7, "#0a1030"); g.addColorStop(1, "#1d2150");
+    sx.globalCompositeOperation = "source-over";
+    sx.fillStyle = g; sx.fillRect(0, 0, W, HORIZON);
+    for (const s of stars) {
+      sx.fillStyle = `rgba(255,255,255,${.35 + .35 * Math.sin(t * 2 + s.p)})`;
+      sx.fillRect(s.x, s.y, s.r, s.r);
+    }
+    for (const b of buildings) {
+      sx.fillStyle = "#06070f"; sx.fillRect(b.x, HORIZON - b.h, b.w, b.h);
+      for (const w of b.win) {
+        const f = w.on ? .55 + .45 * Math.sin(t * .8 + w.p) : .12;
+        sx.fillStyle = `rgba(255,205,110,${f * .8})`; sx.fillRect(w.x, w.y, 4, 6);
+      }
+    }
+  },
+  fuse(path, t, heat, chars) {
+    sx.globalCompositeOperation = "lighter";
+    sx.font = "bold 18px monospace"; sx.textAlign = "center";
+    for (let i = 0; i < 14; i++) {
+      const [x, y] = path(Math.max(t - i * .035, 0));
+      const a = (1 - i / 14) * heat;
+      const jx = Math.sin(t * 40 + i * 5) * (2 + i * .5);
+      sx.fillStyle = `hsla(${38 - i * 2},100%,${70 - i * 2}%,${a})`;
+      sx.fillText(chars[(i + Math.floor(t * 20)) % chars.length], x + jx, y + i * 4);
+    }
+    const [hx, hy] = path(t);
+    const gl = sx.createRadialGradient(hx, hy, 0, hx, hy, 26);
+    gl.addColorStop(0, "rgba(255,240,200,.9)"); gl.addColorStop(1, "rgba(255,150,40,0)");
+    sx.fillStyle = gl; sx.fillRect(hx - 26, hy - 26, 52, 52);
+  },
+  dot(x, y, r, hue, a, light = 62) {
+    if (a <= 0.01) return;
+    sx.fillStyle = `hsla(${hue},100%,${light}%,${a})`;
+    sx.beginPath(); sx.arc(x, y, r, 0, TAU); sx.fill();
+  },
+  chrysanthemum(c, spread, age) {
+    sx.globalCompositeOperation = "lighter";
+    const fade = Math.max(0, 1 - age / 7);
+    const fall = gravity(age, .29);
+    for (const p of petals) {
+      for (let k = 0; k < 6; k++) {
+        const s = spread * p.v * (1 - k * .035);
+        const x = c[0] + Math.cos(p.a) * s, y = c[1] + Math.sin(p.a) * s + fall * (1 - k * .06);
+        this.dot(x, y, 2.4 - k * .25, p.hue, fade * (1 - k / 6) * (.7 + .3 * Math.sin(age * 18 + p.a * 9)));
+      }
+    }
+    const fl = Math.max(0, 1 - age * 2.2);
+    if (fl > 0) { const g = sx.createRadialGradient(c[0], c[1], 0, c[0], c[1], 260 * fl + 40);
+      g.addColorStop(0, `rgba(255,235,190,${.55 * fl})`); g.addColorStop(1, "rgba(255,170,60,0)");
+      sx.fillStyle = g; sx.fillRect(0, 0, W, HORIZON); }
+  },
+  bloom(shell, dt) {
+    sx.globalCompositeOperation = "lighter";
+    const r = Random(shell.seed), k = dt / shell.life;
+    const spread = shell.size * (1 - Math.exp(-dt * 2.6)), fade = Math.pow(1 - k, 1.5);
+    const fall = gravity(dt, .35) * .8;
+    for (let i = 0; i < shell.n; i++) {
+      const a = r() * TAU, v = .55 + r() * .45;
+      for (let j = 0; j < 4; j++) {
+        const s = spread * v * (1 - j * .05);
+        this.dot(shell.x + Math.cos(a) * s, shell.y + Math.sin(a) * s + fall * (1 - j * .1), 2 - j * .35, shell.hue + r() * 20 - 10, fade * (1 - j / 4) * (.6 + .4 * Math.sin(dt * 25 + i)));
+      }
+    }
+    if (dt < .25) { this.dot(shell.x, shell.y, 40 * (1 - dt * 4), shell.hue, .5 * (1 - dt * 4), 80); }
+  },
+  cascade(branch, age, fall) {
+    sx.globalCompositeOperation = "lighter";
+    const k = age / branch.life, fade = Math.pow(Math.max(0, 1 - k), 1.2);
+    const R = 330 * branch.speed;
+    for (let j = 0; j < 12; j++) {
+      const ag = Math.max(age - j * .05, 0);
+      const s = R * (1 - Math.exp(-ag * 1.1)) * .85;
+      const fl = gravity(ag, .29) * 1.5;
+      const x = CENTER[0] + Math.cos(branch.a) * s * .9, y = CENTER[1] + Math.sin(branch.a) * s * .7 + fl;
+      this.dot(x, y, 2.2 - j * .13, 40 + j * .8, fade * (1 - j / 12) * (.55 + .45 * Math.sin(age * 30 + branch.a * 11 + j)), 66);
+    }
+  },
+  reflect(phase) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#05060d"; ctx.fillRect(0, 0, W, 1080);
+    ctx.drawImage(sceneC, 0, 0);
+    const wh = 1080 - HORIZON;
+    ctx.save(); ctx.globalAlpha = .38;
+    for (let y = 0; y < wh; y += 3) {
+      const src = HORIZON - 1 - y * (HORIZON / wh > 1 ? 1 : 1);
+      if (src < 0) break;
+      const off = Math.sin(y * .09 + phase * 3) * (2 + y * .03);
+      ctx.drawImage(sceneC, 0, src, W, 3, off, HORIZON + y, W, 3);
+    }
+    ctx.restore();
+    const fg = ctx.createLinearGradient(0, HORIZON, 0, 1080);
+    fg.addColorStop(0, "rgba(5,6,13,.15)"); fg.addColorStop(1, "rgba(5,6,13,.9)");
+    ctx.fillStyle = fg; ctx.fillRect(0, HORIZON, W, wh);
+  }
+};
+
+// ---------- Un cuadro (igual que fireworks(t) en Python) ----------
+function fireworks(t) {
+  sky.city_lights(t);
+  let age = 0;
+  if (t < BREAK) {
+    const path = ascent(CENTER, BREAK);
+    const heat = flame(t / BREAK);
+    sky.fuse(path, t, heat, "|!:.+'");
+  } else {
+    age = t - BREAK;
+    const spread = 300 * (1 - Math.exp(-age * 1.5)) * (1 - .27 * Math.exp(-age));
+    sky.chrysanthemum(CENTER, spread, age);
+    for (const shell of satellites) {
+      const dt = age - shell.delay;
+      if (dt > 0 && dt < shell.life) sky.bloom(shell, dt);
+    }
+    const fall = gravity(age, .29);
+    for (const br of willow) if (age < br.life) sky.cascade(br, age, fall);
+  }
+  // Fuegos artificiales lanzados por el usuario con cada toque
+  const now = clock();
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i], a = now - b.t0;
+    if (a > 5) { bursts.splice(i, 1); continue; }
+    if (a < .75) sky.fuse(ascent([b.x, b.y], .7), a, 1, "|!:.+'");
+    else sky.bloom({x: b.x, y: b.y, hue: b.hue, n: 90, size: b.size, life: 4, seed: b.seed}, a - .75);
+  }
+  sky.reflect(Math.sin(TAU * t / 3));
+  if (!touched) {
+    ctx.globalCompositeOperation = "source-over"; ctx.textAlign = "center";
+    ctx.font = "italic 500 30px 'Cormorant Garamond', Georgia, serif";
+    ctx.fillStyle = `rgba(255,236,200,${.35 + .2 * Math.sin(now * 2.5)})`;
+    ctx.fillText("toca la pantalla", W / 2, 1030);
+  }
+}
+
+// ---------- Toques: cada uno lanza un cohete nuevo ----------
+const bursts = []; let touched = false;
+const clock = () => performance.now() / 1000;
+cv.addEventListener("pointerdown", e => {
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * W;
+  const y = Math.min((e.clientY - r.top) / r.height * 1080, HORIZON - 60);
+  touched = true;
+  bursts.push({x, y, t0: clock(), hue: Math.random() * 360, seed: Math.floor(Math.random() * 1e6), size: 130 + Math.random() * 60});
+  if (bursts.length > 30) bursts.shift();
+});
+
+// ---------- Bucle ----------
+let start = performance.now();
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function loop(now) {
+  const t = reduce ? 15 : ((now - start) / 1000) % LENGTH;
+  fireworks(t);
+  requestAnimationFrame(loop);
+}
+(document.fonts ? document.fonts.load("italic 500 40px 'Cormorant Garamond'").catch(() => {}) : Promise.resolve())
+  .then(() => { start = performance.now(); requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
