@@ -12,23 +12,58 @@ html,body{height:100%;margin:0;background:var(--bg)}
 body{display:flex;align-items:center;justify-content:center;overflow:hidden}
 canvas{width:min(100vw,100vh);height:min(100vw,100vh);display:block;max-width:100%;touch-action:none;cursor:pointer;outline:none}
 html,body,canvas{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.hud{position:fixed;top:max(14px,env(safe-area-inset-top,14px));right:max(14px,env(safe-area-inset-right,14px));z-index:10;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.hud-btn{background:rgba(10,14,32,.66);color:#ffefc8;border:1px solid rgba(255,220,145,.32);border-radius:999px;padding:7px 14px;font:500 13px/1 system-ui,-apple-system,sans-serif;letter-spacing:.02em;cursor:pointer;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);transition:background .2s,border-color .2s,transform .15s}
+.hud-btn:hover{background:rgba(20,26,56,.86);border-color:rgba(255,225,160,.62)}
+.hud-btn:active{transform:scale(.96)}
 </style>
 </head>
 <body>
+<!-- Control discreto para alternar entre modo números (Ultra) y modo normal -->
+<div class="hud" aria-label="Controles de visualización">
+  <button id="modeBtn" class="hud-btn" type="button" aria-pressed="true">Modo normal</button>
+</div>
+<!-- Lienzo principal 1080x1080 centrado -->
 <canvas id="c" width="1080" height="1080" aria-label="Fuegos artificiales sobre una ciudad nocturna"></canvas>
 <script>
+// ---------- Parámetros principales ----------
 const FPS = 60, LENGTH = 18, BREAK = 3.5, CENTER = [540, 514];
 const W = 1080, HORIZON = 800;
 const TAU = Math.PI * 2;
-// En celulares se dibuja a menor resolución para que corra fluido
+
+// En celulares se dibuja a menor resolución interna para mantener fluidez
 const LOW = matchMedia("(pointer: coarse)").matches || innerWidth < 700;
-const Q = LOW ? .6 : 1;
+const Q = LOW ? .8 : 1;
+
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
 cv.width = cv.height = Math.round(1080 * Q);
+
+// Lienzo oculto donde se renderiza la escena completa antes de convertirla a números
+const outC = document.createElement("canvas");
+outC.width = Math.round(1080 * Q);
+outC.height = Math.round(1080 * Q);
+const ox = outC.getContext("2d", {willReadFrequently: true});
+
+// Lienzo auxiliar para la escena sobre el horizonte (cielo + ciudad)
 const sceneC = document.createElement("canvas");
-sceneC.width = Math.round(W * Q); sceneC.height = Math.round(HORIZON * Q);
+sceneC.width = Math.round(W * Q);
+sceneC.height = Math.round(HORIZON * Q);
 const sx = sceneC.getContext("2d");
-sx.scale(Q, Q); ctx.scale(Q, Q);
+sx.scale(Q, Q);
+ox.scale(Q, Q);
+ctx.scale(Q, Q);
+
+// Configuración del modo de arte numérico fijada en definición Ultra
+const DIGITS = "1742536908";
+const CELL = LOW ? 4.0 : 3.2;
+let asciiMode = true;
+
+const modeBtn = document.getElementById("modeBtn");
+modeBtn.addEventListener("click", () => {
+  asciiMode = !asciiMode;
+  modeBtn.textContent = asciiMode ? "Modo normal" : "Modo números";
+  modeBtn.setAttribute("aria-pressed", String(asciiMode));
+});
 
 // Random con semilla (equivale a Random(seed) de Python)
 function Random(seed) {
@@ -57,14 +92,22 @@ const satellites = Array.from({length: 6}, (_, i) => {
   return {x: CENTER[0] + Math.cos(a) * rad, y: CENTER[1] + Math.sin(a) * rad * .8,
           delay: .55 + i * .5, life: 3.8, hue: palette[i][0], n: 64, size: 120 + (i % 3) * 15, seed: 40 + i};
 });
+
+// 34 ramas de la lluvia dorada tipo sauce llorón
 const willow = Array.from({length: 34}, (_, i) => ({
-  a: (i / 34) * TAU + rng.uniform(-.06, .06), speed: rng.uniform(.75, 1.05), life: rng.uniform(9, 12)
-}));
-const petals = Array.from({length: 150}, (_, i) => ({
-  a: (i / 150) * TAU, v: rng.uniform(.82, 1), hue: i % 2 ? 40 : 18 + (i % 5) * 4
+  a: (i / 34) * TAU + rng.uniform(-.06, .06),
+  speed: rng.uniform(.75, 1.05),
+  life: rng.uniform(9, 12)
 }));
 
-// Lluvia de estrellas fugaces: todas salen desde la izquierda en diagonal hacia la derecha
+// 150 pétalos del crisantemo principal
+const petals = Array.from({length: 150}, (_, i) => ({
+  a: (i / 150) * TAU,
+  v: rng.uniform(.82, 1),
+  hue: i % 2 ? 40 : 18 + (i % 5) * 4
+}));
+
+// Lluvia de 8 estrellas fugaces: todas salen desde la izquierda en diagonal hacia la derecha
 const shooters = Array.from({length: 8}, (_, i) => ({
   t0: .8 + i * 2.1 + rng() * .6,
   dur: rng.uniform(.85, 1.15),
@@ -76,25 +119,39 @@ const shooters = Array.from({length: 8}, (_, i) => ({
 
 // ---------- Utilidades de física ----------
 const gravity = (age, drag) => 260 * (age - (1 - Math.exp(-drag * age)) / drag) / drag * .06;
+
 const ascent = (c, T) => t => {
-  const k = Math.min(t / T, 1), e = 1 - Math.pow(1 - k, 2.2);
+  const k = Math.min(t / T, 1);
+  const e = 1 - Math.pow(1 - k, 2.2);
   return [c[0] + Math.sin(t * 9) * 3 * (1 - k), HORIZON - (HORIZON - c[1]) * e];
 };
+
 const flame = k => .55 + .45 * Math.min(1, k * 1.6);
 
-// ---------- Cielo ----------
+// ---------- Renderizado de la escena ----------
 const sky = {
   city_lights(t) {
     sx.globalCompositeOperation = "source-over";
     sx.drawImage(bgC, 0, 0, W, HORIZON);
     for (const w of twinkle) {
-      sx.fillStyle = `rgba(255,205,110,${.2 + .3 * (.5 + .5 * Math.sin(t * 1.6 + w.p))})`;
+      sx.fillStyle = `rgba(255,205,110,${.26 + .34 * (.5 + .5 * Math.sin(t * 1.6 + w.p))})`;
       sx.fillRect(w.x, w.y, 4, 6);
+    }
+    // Titileo sutil para algunas estrellas del cielo en el color cálido de la luna
+    for (let i = 0; i < stars.length; i += 3) {
+      const s = stars[i];
+      const pulse = .55 + .45 * Math.sin(t * 1.9 + s.p);
+      const rad = s.r * 1.45 + .75;
+      sx.fillStyle = `rgba(255,246,220,${.45 + .55 * pulse})`;
+      sx.beginPath();
+      sx.arc(s.x, s.y, rad, 0, TAU);
+      sx.fill();
     }
   },
   fuse(path, t, heat, chars) {
     sx.globalCompositeOperation = "lighter";
-    sx.font = "bold 18px monospace"; sx.textAlign = "center";
+    sx.font = "bold 18px monospace";
+    sx.textAlign = "center";
     for (let i = 0; i < 14; i++) {
       const [x, y] = path(Math.max(t - i * .035, 0));
       const a = (1 - i / 14) * heat;
@@ -104,13 +161,17 @@ const sky = {
     }
     const [hx, hy] = path(t);
     const gl = sx.createRadialGradient(hx, hy, 0, hx, hy, 26);
-    gl.addColorStop(0, "rgba(255,240,200,.9)"); gl.addColorStop(1, "rgba(255,150,40,0)");
-    sx.fillStyle = gl; sx.fillRect(hx - 26, hy - 26, 52, 52);
+    gl.addColorStop(0, "rgba(255,240,200,.9)");
+    gl.addColorStop(1, "rgba(255,150,40,0)");
+    sx.fillStyle = gl;
+    sx.fillRect(hx - 26, hy - 26, 52, 52);
   },
   dot(x, y, r, hue, a, light = 62) {
     if (a <= 0.01) return;
     sx.fillStyle = `hsla(${hue},100%,${light}%,${a})`;
-    sx.beginPath(); sx.arc(x, y, r, 0, TAU); sx.fill();
+    sx.beginPath();
+    sx.arc(x, y, r, 0, TAU);
+    sx.fill();
   },
   chrysanthemum(c, spread, age) {
     sx.globalCompositeOperation = "lighter";
@@ -119,42 +180,58 @@ const sky = {
     for (const p of petals) {
       for (let k = 0; k < 6; k += LOW ? 2 : 1) {
         const s = spread * p.v * (1 - k * .035);
-        const x = c[0] + Math.cos(p.a) * s, y = c[1] + Math.sin(p.a) * s + fall * (1 - k * .06);
+        const x = c[0] + Math.cos(p.a) * s;
+        const y = c[1] + Math.sin(p.a) * s + fall * (1 - k * .06);
         this.dot(x, y, 2.4 - k * .25, p.hue, fade * (1 - k / 6) * (.7 + .3 * Math.sin(age * 18 + p.a * 9)));
       }
     }
     const fl = Math.max(0, 1 - age * 2.2);
-    if (fl > 0) { const g = sx.createRadialGradient(c[0], c[1], 0, c[0], c[1], 260 * fl + 40);
-      g.addColorStop(0, `rgba(255,235,190,${.55 * fl})`); g.addColorStop(1, "rgba(255,170,60,0)");
-      sx.fillStyle = g; sx.fillRect(c[0] - 300, c[1] - 300, 600, 600); }
+    if (fl > 0) {
+      const g = sx.createRadialGradient(c[0], c[1], 0, c[0], c[1], 260 * fl + 40);
+      g.addColorStop(0, `rgba(255,235,190,${.55 * fl})`);
+      g.addColorStop(1, "rgba(255,170,60,0)");
+      sx.fillStyle = g;
+      sx.fillRect(c[0] - 300, c[1] - 300, 600, 600);
+    }
   },
   bloom(shell, dt) {
     sx.globalCompositeOperation = "lighter";
     const r = Random(shell.seed), k = dt / shell.life;
-    const spread = shell.size * (1 - Math.exp(-dt * 2.6)), fade = Math.pow(1 - k, 1.5);
+    const spread = shell.size * (1 - Math.exp(-dt * 2.6));
+    const fade = Math.pow(1 - k, 1.5);
     const fall = gravity(dt, .35) * .8;
     for (let i = 0; i < shell.n; i++) {
       const a = r() * TAU, v = .55 + r() * .45;
       for (let j = 0; j < 4; j += LOW ? 2 : 1) {
         const s = spread * v * (1 - j * .05);
-        this.dot(shell.x + Math.cos(a) * s, shell.y + Math.sin(a) * s + fall * (1 - j * .1), 2 - j * .35, shell.hue + r() * 20 - 10, fade * (1 - j / 4) * (.6 + .4 * Math.sin(dt * 25 + i)));
+        this.dot(
+          shell.x + Math.cos(a) * s,
+          shell.y + Math.sin(a) * s + fall * (1 - j * .1),
+          2 - j * .35,
+          shell.hue + r() * 20 - 10,
+          fade * (1 - j / 4) * (.6 + .4 * Math.sin(dt * 25 + i))
+        );
       }
     }
-    if (dt < .25) { this.dot(shell.x, shell.y, 40 * (1 - dt * 4), shell.hue, .5 * (1 - dt * 4), 80); }
+    if (dt < .25) {
+      this.dot(shell.x, shell.y, 40 * (1 - dt * 4), shell.hue, .5 * (1 - dt * 4), 80);
+    }
   },
-  cascade(branch, age, fall) {
+  cascade(branch, age) {
     sx.globalCompositeOperation = "lighter";
-    const k = age / branch.life, fade = Math.pow(Math.max(0, 1 - k), 1.2);
+    const k = age / branch.life;
+    const fade = Math.pow(Math.max(0, 1 - k), 1.2);
     const R = 330 * branch.speed;
     for (let j = 0; j < 12; j += LOW ? 2 : 1) {
       const ag = Math.max(age - j * .05, 0);
       const s = R * (1 - Math.exp(-ag * 1.1)) * .85;
       const fl = gravity(ag, .29) * 1.5;
-      const x = CENTER[0] + Math.cos(branch.a) * s * .9, y = CENTER[1] + Math.sin(branch.a) * s * .7 + fl;
+      const x = CENTER[0] + Math.cos(branch.a) * s * .9;
+      const y = CENTER[1] + Math.sin(branch.a) * s * .7 + fl;
       this.dot(x, y, 2.2 - j * .13, 40 + j * .8, fade * (1 - j / 12) * (.55 + .45 * Math.sin(age * 30 + branch.a * 11 + j)), 66);
     }
   },
-  // Luna estilo Claude con halo pulsante y cráteres tenues
+  // Luna brillante con halo radial pulsante en (900, 165) y tres cráteres tenues
   moon(t) {
     const mx = 900, my = 165, pulse = .85 + .15 * Math.sin(t * 1.3);
     sx.globalCompositeOperation = "lighter";
@@ -162,22 +239,32 @@ const sky = {
     g.addColorStop(0, "rgba(255,244,210,.55)");
     g.addColorStop(.35, "rgba(190,200,255,.18)");
     g.addColorStop(1, "rgba(120,140,255,0)");
-    sx.fillStyle = g; sx.fillRect(mx - 160, my - 160, 320, 320);
+    sx.fillStyle = g;
+    sx.fillRect(mx - 160, my - 160, 320, 320);
+
     sx.globalCompositeOperation = "source-over";
-    sx.fillStyle = "#fff6dc"; sx.beginPath(); sx.arc(mx, my, 44, 0, TAU); sx.fill();
+    sx.fillStyle = "#fff6dc";
+    sx.beginPath();
+    sx.arc(mx, my, 44, 0, TAU);
+    sx.fill();
+
     sx.fillStyle = "rgba(200,190,160,.45)";
     for (const [cx, cy, r] of [[-14, -8, 9], [12, 12, 7], [8, -18, 5]]) {
-      sx.beginPath(); sx.arc(mx + cx, my + cy, r, 0, TAU); sx.fill();
+      sx.beginPath();
+      sx.arc(mx + cx, my + cy, r, 0, TAU);
+      sx.fill();
     }
   },
-  // Lluvia de estrellas fugaces estilo Claude (todas de izquierda a derecha)
+  // Lluvia de estrellas fugaces con trazo segmentado brillante de izquierda a derecha
   shooting(t) {
-    sx.globalCompositeOperation = "lighter"; sx.lineCap = "round";
+    sx.globalCompositeOperation = "lighter";
+    sx.lineCap = "round";
     for (const s of shooters) {
       const p = (t - s.t0) / s.dur;
       if (p < 0 || p > 1) continue;
       const dx = Math.cos(s.ang), dy = Math.sin(s.ang);
-      const hx = s.x + dx * s.dist * p, hy = s.y + dy * s.dist * p;
+      const hx = s.x + dx * s.dist * p;
+      const hy = s.y + dy * s.dist * p;
       const a = Math.sin(p * Math.PI);
       for (let k = 0; k < 10; k++) {
         sx.strokeStyle = `rgba(255,255,255,${a * (1 - k / 10) * .9})`;
@@ -188,100 +275,129 @@ const sky = {
         sx.stroke();
       }
       sx.fillStyle = `rgba(255,250,225,${a})`;
-      sx.beginPath(); sx.arc(hx, hy, 3, 0, TAU); sx.fill();
+      sx.beginPath();
+      sx.arc(hx, hy, 3, 0, TAU);
+      sx.fill();
     }
   },
+  // Reflejo ondulado en el agua debajo de HORIZON
   reflect(phase) {
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = "#05060d"; ctx.fillRect(0, 0, W, 1080);
-    ctx.drawImage(sceneC, 0, 0, W, HORIZON);
+    ox.globalCompositeOperation = "source-over";
+    ox.fillStyle = "#05060d";
+    ox.fillRect(0, 0, W, 1080);
+    ox.drawImage(sceneC, 0, 0, W, HORIZON);
     const wh = 1080 - HORIZON;
-    ctx.save(); ctx.globalAlpha = .38;
+    ox.save();
+    ox.globalAlpha = .38;
     const ST = LOW ? 6 : 3;
     for (let y = 0; y < wh; y += ST) {
       const src = HORIZON - ST - y;
       if (src < 0) break;
       const off = Math.sin(y * .09 + phase * 3) * (2 + y * .03);
-      ctx.drawImage(sceneC, 0, src * Q, W * Q, ST * Q, off, HORIZON + y, W, ST);
+      ox.drawImage(sceneC, 0, src * Q, W * Q, ST * Q, off, HORIZON + y, W, ST);
     }
-    ctx.restore();
-    const fg = ctx.createLinearGradient(0, HORIZON, 0, 1080);
-    fg.addColorStop(0, "rgba(5,6,13,.15)"); fg.addColorStop(1, "rgba(5,6,13,.9)");
-    ctx.fillStyle = fg; ctx.fillRect(0, HORIZON, W, wh);
+    ox.restore();
+    const fg = ox.createLinearGradient(0, HORIZON, 0, 1080);
+    fg.addColorStop(0, "rgba(5,6,13,.15)");
+    fg.addColorStop(1, "rgba(5,6,13,.9)");
+    ox.fillStyle = fg;
+    ox.fillRect(0, HORIZON, W, wh);
   },
+  // Farol cálido titilante
   lantern(x, y, t, phase) {
     const flicker = .82 + .18 * Math.sin(t * 7 + phase);
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    const gl = ctx.createRadialGradient(x, y, 0, x, y, 26 * flicker);
+    ox.save();
+    ox.globalCompositeOperation = "lighter";
+    const gl = ox.createRadialGradient(x, y, 0, x, y, 26 * flicker);
     gl.addColorStop(0, "rgba(255,220,130,.85)");
     gl.addColorStop(.5, "rgba(255,155,55,.28)");
     gl.addColorStop(1, "rgba(255,120,20,0)");
-    ctx.fillStyle = gl;
-    ctx.beginPath(); ctx.arc(x, y, 26 * flicker, 0, TAU); ctx.fill();
+    ox.fillStyle = gl;
+    ox.beginPath();
+    ox.arc(x, y, 26 * flicker, 0, TAU);
+    ox.fill();
 
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = "#ffe59e";
-    ctx.beginPath(); ctx.arc(x, y, 3.3, 0, TAU); ctx.fill();
-    ctx.restore();
+    ox.globalCompositeOperation = "source-over";
+    ox.fillStyle = "#ffe59e";
+    ox.beginPath();
+    ox.arc(x, y, 3.3, 0, TAU);
+    ox.fill();
+    ox.restore();
   },
   heartShape(x, y, s) {
-    ctx.beginPath();
-    ctx.moveTo(x, y + s * .85);
-    ctx.bezierCurveTo(x - s * 1.5, y - s * .15, x - s * .8, y - s * 1.2, x, y - s * .35);
-    ctx.bezierCurveTo(x + s * .8, y - s * 1.2, x + s * 1.5, y - s * .15, x, y + s * .85);
-    ctx.closePath();
+    ox.beginPath();
+    ox.moveTo(x, y + s * .85);
+    ox.bezierCurveTo(x - s * 1.5, y - s * .15, x - s * .8, y - s * 1.2, x, y - s * .35);
+    ox.bezierCurveTo(x + s * .8, y - s * 1.2, x + s * 1.5, y - s * .15, x, y + s * .85);
+    ox.closePath();
   },
+  // Barquito en el agua con estela, casco oscuro, mástil, dos faroles y pareja opcional
   boat(x, y, scale, tilt, t, phase, coupleHug = -1) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(tilt);
-    ctx.scale(scale, scale);
+    ox.save();
+    ox.translate(x, y);
+    ox.rotate(tilt);
+    ox.scale(scale, scale);
 
-    // Estela suave en el agua para que se note el barquito
-    ctx.fillStyle = "rgba(255,214,140,.14)";
-    ctx.beginPath(); ctx.ellipse(0, 14, 62, 7, 0, 0, TAU); ctx.fill();
+    // Estela suave en el agua
+    ox.fillStyle = "rgba(255,214,140,.14)";
+    ox.beginPath();
+    ox.ellipse(0, 14, 62, 7, 0, 0, TAU);
+    ox.fill();
 
-    // Casco
-    ctx.fillStyle = "#0b0e1a";
-    ctx.strokeStyle = "rgba(255,225,165,.35)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(-48, -2);
-    ctx.quadraticCurveTo(-36, 15, 0, 15);
-    ctx.quadraticCurveTo(36, 15, 48, -2);
-    ctx.lineTo(34, -9);
-    ctx.lineTo(-34, -9);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    // Casco oscuro con borde iluminado para destacar en la cuadrícula numérica
+    ox.fillStyle = "#0b0e1a";
+    ox.strokeStyle = "rgba(255,225,165,.42)";
+    ox.lineWidth = 1.6;
+    ox.beginPath();
+    ox.moveTo(-48, -2);
+    ox.quadraticCurveTo(-36, 15, 0, 15);
+    ox.quadraticCurveTo(36, 15, 48, -2);
+    ox.lineTo(34, -9);
+    ox.lineTo(-34, -9);
+    ox.closePath();
+    ox.fill();
+    ox.stroke();
 
     // Mástil pequeño
-    ctx.strokeStyle = "rgba(210,220,245,.28)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(0, -44); ctx.stroke();
+    ox.strokeStyle = "rgba(210,220,245,.34)";
+    ox.lineWidth = 1.6;
+    ox.beginPath();
+    ox.moveTo(0, -9);
+    ox.lineTo(0, -44);
+    ox.stroke();
 
     // Dos faroles en proa y popa
     const lx1 = -38, ly1 = -16, lx2 = 38, ly2 = -16;
-    ctx.strokeStyle = "rgba(255,215,145,.4)";
-    ctx.lineWidth = 1.1;
-    ctx.beginPath(); ctx.moveTo(-34, -8); ctx.lineTo(lx1, ly1); ctx.moveTo(34, -8); ctx.lineTo(lx2, ly2); ctx.stroke();
+    ox.strokeStyle = "rgba(255,215,145,.48)";
+    ox.lineWidth = 1.2;
+    ox.beginPath();
+    ox.moveTo(-34, -8);
+    ox.lineTo(lx1, ly1);
+    ox.moveTo(34, -8);
+    ox.lineTo(lx2, ly2);
+    ox.stroke();
     this.lantern(lx1, ly1, t, phase);
     this.lantern(lx2, ly2, t, phase + 1.7);
 
-    // Personitas que miran el cielo y se abrazan con corazoncito de los colores de los faroles
+    // Personitas que miran el cielo y se abrazan con corazoncito dorado/ámbar
     if (coupleHug >= 0) {
       const sep = 11 * (1 - coupleHug * .74);
       const drawPerson = (px, dir, lean) => {
-        ctx.save();
-        ctx.translate(px, -9);
-        ctx.rotate(lean);
-        ctx.fillStyle = "#101424";
-        ctx.strokeStyle = "rgba(255,230,180,.42)";
-        ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.roundRect(-4.5, -15, 9, 15, 3); ctx.fill(); ctx.stroke();
-        ctx.beginPath(); ctx.arc(dir * 1.2, -20, 4.5, 0, TAU); ctx.fill(); ctx.stroke();
-        ctx.restore();
+        ox.save();
+        ox.translate(px, -9);
+        ox.rotate(lean);
+        ox.fillStyle = "#12172a";
+        ox.strokeStyle = "rgba(255,230,180,.48)";
+        ox.lineWidth = 1.2;
+        ox.beginPath();
+        ox.roundRect(-4.5, -15, 9, 15, 3);
+        ox.fill();
+        ox.stroke();
+        ox.beginPath();
+        ox.arc(dir * 1.2, -20, 4.5, 0, TAU);
+        ox.fill();
+        ox.stroke();
+        ox.restore();
       };
       drawPerson(-sep, 1, coupleHug * .18);
       drawPerson(sep, -1, -coupleHug * .18);
@@ -289,37 +405,106 @@ const sky = {
       if (coupleHug > .08) {
         const hy = -44 - 11 * coupleHug + Math.sin(t * 3.2) * 2.2;
         const hs = 6.5 + 3 * coupleHug;
-        ctx.save();
-        ctx.globalCompositeOperation = "lighter";
-        const hg = ctx.createRadialGradient(0, hy, 0, 0, hy, 22 * coupleHug);
+        ox.save();
+        ox.globalCompositeOperation = "lighter";
+        const hg = ox.createRadialGradient(0, hy, 0, 0, hy, 22 * coupleHug);
         hg.addColorStop(0, `rgba(255,215,120,${.6 * coupleHug})`);
         hg.addColorStop(.55, `rgba(255,155,55,${.28 * coupleHug})`);
         hg.addColorStop(1, "rgba(255,120,20,0)");
-        ctx.fillStyle = hg;
-        ctx.beginPath(); ctx.arc(0, hy, 22 * coupleHug, 0, TAU); ctx.fill();
-        ctx.restore();
+        ox.fillStyle = hg;
+        ox.beginPath();
+        ox.arc(0, hy, 22 * coupleHug, 0, TAU);
+        ox.fill();
+        ox.restore();
 
-        ctx.save();
-        ctx.globalAlpha = Math.min(1, coupleHug * 1.25);
-        const hGrad = ctx.createLinearGradient(0, hy - hs, 0, hy + hs);
+        ox.save();
+        ox.globalAlpha = Math.min(1, coupleHug * 1.25);
+        const hGrad = ox.createLinearGradient(0, hy - hs, 0, hy + hs);
         hGrad.addColorStop(0, "#ffe89e");
         hGrad.addColorStop(.55, "#ffbf5e");
         hGrad.addColorStop(1, "#ff8f3a");
-        ctx.fillStyle = hGrad;
+        ox.fillStyle = hGrad;
         this.heartShape(0, hy, hs);
-        ctx.fill();
-        ctx.restore();
+        ox.fill();
+        ox.restore();
       }
     }
-    ctx.restore();
+    ox.restore();
   }
 };
 
-// ---------- Un cuadro ----------
+// Convierte el contenido del canvas oculto (outC) en arte numérico (0-9) de alta definición
+function renderAsciiNumbers() {
+  const pw = outC.width, ph = outC.height;
+  const img = ox.getImageData(0, 0, pw, ph).data;
+  const stepX = Math.max(2, Math.round(CELL * Q));
+  const stepY = Math.max(3, Math.round(CELL * 1.06 * Q));
+  const boost = 1.62;
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#05060d";
+  ctx.fillRect(0, 0, W, 1080);
+
+  // Halo sutil de fondo para conservar profundidad sin restar nitidez
+  ctx.save();
+  ctx.globalAlpha = .16;
+  ctx.filter = "blur(6px)";
+  ctx.drawImage(outC, 0, 0, W, 1080);
+  ctx.restore();
+
+  // Tipografía monoespaciada fina y nítida ajustada al tamaño de celda
+  const fontPx = Math.max(4.0, (CELL * 1.14).toFixed(1));
+  ctx.font = `600 ${fontPx}px "SF Mono", Menlo, Consolas, "Liberation Mono", monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowBlur = 0;
+
+  for (let py = 0; py < ph; py += stepY) {
+    const wy = (py + stepY * .5) / Q;
+    const yEnd = Math.min(ph, py + stepY);
+
+    for (let px = 0; px < pw; px += stepX) {
+      const xEnd = Math.min(pw, px + stepX);
+      let sumR = 0, sumG = 0, sumB = 0, count = 0;
+
+      // Submuestreo paso 1 (cada píxel) para máxima definición en siluetas y brillos finos
+      for (let sy = py; sy < yEnd; sy += 1) {
+        const row = sy * pw * 4;
+        for (let sxp = px; sxp < xEnd; sxp += 1) {
+          const idx = row + sxp * 4;
+          sumR += img[idx];
+          sumG += img[idx + 1];
+          sumB += img[idx + 2];
+          count++;
+        }
+      }
+      if (!count) continue;
+
+      const r = sumR / count, g = sumG / count, b = sumB / count;
+      const lum = .299 * r + .587 * g + .114 * b;
+      // Umbral más bajo para no perder estrellas tenues, agua ni contornos del casco
+      if (lum < 6) continue;
+
+      const norm = Math.min(1, lum / 255);
+      const digit = DIGITS[Math.min(DIGITS.length - 1, Math.floor(norm * DIGITS.length))];
+
+      const cr = Math.min(255, Math.round(r * boost + 18));
+      const cg = Math.min(255, Math.round(g * boost + 18));
+      const cb = Math.min(255, Math.round(b * boost + 18));
+      const wx = (px + stepX * .5) / Q;
+
+      ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+      ctx.fillText(digit, wx, wy);
+    }
+  }
+}
+
+// ---------- Cuadro completo ----------
 function fireworks(t) {
   sky.city_lights(t);
   sky.moon(t);
   sky.shooting(t);
+
   let age = 0;
   let hug = 0;
   if (t < BREAK) {
@@ -334,31 +519,51 @@ function fireworks(t) {
       const dt = age - shell.delay;
       if (dt > 0 && dt < shell.life) sky.bloom(shell, dt);
     }
-    const fall = gravity(age, .29);
-    for (const br of willow) if (age < br.life) sky.cascade(br, age, fall);
+    for (const br of willow) {
+      if (age < br.life) sky.cascade(br, age);
+    }
     // Se abrazan justo cuando cae el fuego artificial principal y aparece el corazoncito
     hug = Math.min(1, age / .45) * Math.max(0, 1 - Math.max(0, age - 8.5) / 2.2);
   }
+
   // Fuegos artificiales lanzados por el usuario con cada toque
   const now = clock();
   for (let i = bursts.length - 1; i >= 0; i--) {
     const b = bursts[i], a = now - b.t0;
-    if (a > 5) { bursts.splice(i, 1); continue; }
-    if (a < .75) sky.fuse(ascent([b.x, b.y], .7), a, 1, "|!:.+'");
-    else sky.bloom({x: b.x, y: b.y, hue: b.hue, n: 90, size: b.size, life: 4, seed: b.seed}, a - .75);
+    if (a > 5) {
+      bursts.splice(i, 1);
+      continue;
+    }
+    if (a < .75) {
+      sky.fuse(ascent([b.x, b.y], .7), a, 1, "|!:.+'");
+    } else {
+      sky.bloom({x: b.x, y: b.y, hue: b.hue, n: 90, size: b.size, life: 4, seed: b.seed}, a - .75);
+    }
   }
+
   sky.reflect(Math.sin(TAU * t / 3));
 
-  // Barquito 1: solo con dos faroles
+  // Barquito 1: izquierda, solo con dos faroles
   const bob1 = Math.sin(t * 1.8) * 4;
   sky.boat(255 + Math.sin(t * .45) * 14, 915 + bob1, 1.05, Math.sin(t * 1.8) * .045, t, 0, -1);
 
-  // Barquito 2: con dos faroles, personitas que se abrazan y corazoncito
+  // Barquito 2: derecha, con dos faroles, personitas que se abrazan y corazoncito
   const bob2 = Math.sin(t * 1.5 + 2.1) * 4.5;
   sky.boat(795 + Math.cos(t * .38) * 16, 945 + bob2, 1.18, Math.sin(t * 1.5 + 2.1) * .04, t, 3.1, hug);
 
+  // Volcado al canvas visible: en arte numérico o directo en modo normal
+  if (asciiMode) {
+    renderAsciiNumbers();
+  } else {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.clearRect(0, 0, W, 1080);
+    ctx.drawImage(outC, 0, 0, W, 1080);
+  }
+
+  // Indicador inicial antes del primer toque
   if (!touched) {
-    ctx.globalCompositeOperation = "source-over"; ctx.textAlign = "center";
+    ctx.globalCompositeOperation = "source-over";
+    ctx.textAlign = "center";
     ctx.font = "italic 500 30px 'Cormorant Garamond', Georgia, serif";
     ctx.fillStyle = `rgba(255,236,200,${.35 + .2 * Math.sin(now * 2.5)})`;
     ctx.fillText("toca la pantalla", W / 2, 1030);
@@ -367,39 +572,72 @@ function fireworks(t) {
 
 // ---------- Fondo fijo (ciudad y estrellas), dibujado una sola vez ----------
 const bgC = document.createElement("canvas");
-bgC.width = Math.round(W * Q); bgC.height = Math.round(HORIZON * Q);
+bgC.width = Math.round(W * Q);
+bgC.height = Math.round(HORIZON * Q);
 const twinkle = [];
 (function () {
-  const g2 = bgC.getContext("2d"); g2.scale(Q, Q);
+  const g2 = bgC.getContext("2d");
+  g2.scale(Q, Q);
   const g = g2.createLinearGradient(0, 0, 0, HORIZON);
-  g.addColorStop(0, "#03040a"); g.addColorStop(.7, "#0a1030"); g.addColorStop(1, "#1d2150");
-  g2.fillStyle = g; g2.fillRect(0, 0, W, HORIZON);
-  g2.fillStyle = "rgba(255,255,255,.55)";
-  for (const s of stars) g2.fillRect(s.x, s.y, s.r, s.r);
+  g.addColorStop(0, "#03040a");
+  g.addColorStop(.7, "#0a1030");
+  g.addColorStop(1, "#1d2150");
+  g2.fillStyle = g;
+  g2.fillRect(0, 0, W, HORIZON);
+
+  // Estrellas fijas más notorias en el color cálido de la luna (#fff6dc) con leve halo
+  for (const s of stars) {
+    const sr = s.r * 1.45 + .7;
+    const sg = g2.createRadialGradient(s.x, s.y, 0, s.x, s.y, sr * 2.8);
+    sg.addColorStop(0, "rgba(255,246,220,.55)");
+    sg.addColorStop(1, "rgba(255,246,220,0)");
+    g2.fillStyle = sg;
+    g2.beginPath();
+    g2.arc(s.x, s.y, sr * 2.8, 0, TAU);
+    g2.fill();
+
+    g2.fillStyle = "rgba(255,246,220,.92)";
+    g2.beginPath();
+    g2.arc(s.x, s.y, sr, 0, TAU);
+    g2.fill();
+  }
+
   let n = 0;
   for (const b of buildings) {
-    g2.fillStyle = "#06070f"; g2.fillRect(b.x, HORIZON - b.h, b.w, b.h);
+    g2.fillStyle = "#080b18";
+    g2.fillRect(b.x, HORIZON - b.h, b.w, b.h);
+    g2.strokeStyle = "rgba(110,128,185,.22)";
+    g2.lineWidth = 1;
+    g2.strokeRect(b.x, HORIZON - b.h, b.w, b.h);
     for (const w of b.win) {
-      g2.fillStyle = w.on ? "rgba(255,205,110,.45)" : "rgba(255,205,110,.1)";
+      g2.fillStyle = w.on ? "rgba(255,210,115,.52)" : "rgba(255,205,110,.14)";
       g2.fillRect(w.x, w.y, 4, 6);
       if (w.on && n++ % 5 === 0) twinkle.push(w);
     }
   }
 })();
 
-// ---------- Toques: cada uno lanza un cohete nuevo ----------
-const bursts = []; let touched = false;
+// ---------- Interacción: cada toque lanza un cohete nuevo ----------
+const bursts = [];
+let touched = false;
 const clock = () => performance.now() / 1000;
 cv.addEventListener("pointerdown", e => {
   const r = cv.getBoundingClientRect();
   const x = (e.clientX - r.left) / r.width * W;
   const y = Math.min((e.clientY - r.top) / r.height * 1080, HORIZON - 60);
   touched = true;
-  bursts.push({x, y, t0: clock(), hue: Math.random() * 360, seed: Math.floor(Math.random() * 1e6), size: 130 + Math.random() * 60});
+  bursts.push({
+    x,
+    y,
+    t0: clock(),
+    hue: Math.random() * 360,
+    seed: Math.floor(Math.random() * 1e6),
+    size: 130 + Math.random() * 60
+  });
   if (bursts.length > (LOW ? 10 : 30)) bursts.shift();
 });
 
-// ---------- Bucle ----------
+// ---------- Bucle de animación ----------
 let start = performance.now();
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let last = 0;
@@ -411,7 +649,10 @@ function loop(now) {
   fireworks(t);
 }
 (document.fonts ? document.fonts.load("italic 500 40px 'Cormorant Garamond'").catch(() => {}) : Promise.resolve())
-  .then(() => { start = performance.now(); requestAnimationFrame(loop); });
+  .then(() => {
+    start = performance.now();
+    requestAnimationFrame(loop);
+  });
 </script>
 </body>
 </html>
