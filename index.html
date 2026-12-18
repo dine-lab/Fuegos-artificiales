@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <title>Fuegos artificiales de fin de año</title>
-<meta name="claude:search" content="Animación de fuegos artificiales sobre una ciudad de noche con reflejo en el agua. Un cohete sube, estalla en crisantemo, estallidos satélite y una lluvia dorada tipo sauce llorón, y termina con un mensaje de feliz año nuevo. Sirve como tarjeta de felicitación de fin de año.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&display=swap" rel="stylesheet">
 <style>
@@ -11,7 +10,8 @@
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
 html,body{height:100%;margin:0;background:var(--bg)}
 body{display:flex;align-items:center;justify-content:center;overflow:hidden}
-canvas{width:min(100vw,100vh);height:min(100vw,100vh);display:block;max-width:100%;touch-action:none;cursor:pointer}
+canvas{width:min(100vw,100vh);height:min(100vw,100vh);display:block;max-width:100%;touch-action:none;cursor:pointer;outline:none}
+html,body,canvas{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 </style>
 </head>
 <body>
@@ -20,10 +20,15 @@ canvas{width:min(100vw,100vh);height:min(100vw,100vh);display:block;max-width:10
 const FPS = 60, LENGTH = 18, BREAK = 3.5, CENTER = [540, 514];
 const W = 1080, HORIZON = 800;
 const TAU = Math.PI * 2;
+// En celulares se dibuja a menor resolución para que corra fluido
+const LOW = matchMedia("(pointer: coarse)").matches || innerWidth < 700;
+const Q = LOW ? .6 : 1;
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+cv.width = cv.height = Math.round(1080 * Q);
 const sceneC = document.createElement("canvas");
-sceneC.width = W; sceneC.height = HORIZON;
+sceneC.width = Math.round(W * Q); sceneC.height = Math.round(HORIZON * Q);
 const sx = sceneC.getContext("2d");
+sx.scale(Q, Q); ctx.scale(Q, Q);
 
 // Random con semilla (equivale a Random(seed) de Python)
 function Random(seed) {
@@ -70,20 +75,11 @@ const flame = k => .55 + .45 * Math.min(1, k * 1.6);
 // ---------- Cielo ----------
 const sky = {
   city_lights(t) {
-    const g = sx.createLinearGradient(0, 0, 0, HORIZON);
-    g.addColorStop(0, "#03040a"); g.addColorStop(.7, "#0a1030"); g.addColorStop(1, "#1d2150");
     sx.globalCompositeOperation = "source-over";
-    sx.fillStyle = g; sx.fillRect(0, 0, W, HORIZON);
-    for (const s of stars) {
-      sx.fillStyle = `rgba(255,255,255,${.35 + .35 * Math.sin(t * 2 + s.p)})`;
-      sx.fillRect(s.x, s.y, s.r, s.r);
-    }
-    for (const b of buildings) {
-      sx.fillStyle = "#06070f"; sx.fillRect(b.x, HORIZON - b.h, b.w, b.h);
-      for (const w of b.win) {
-        const f = w.on ? .55 + .45 * Math.sin(t * .8 + w.p) : .12;
-        sx.fillStyle = `rgba(255,205,110,${f * .8})`; sx.fillRect(w.x, w.y, 4, 6);
-      }
+    sx.drawImage(bgC, 0, 0, W, HORIZON);
+    for (const w of twinkle) {
+      sx.fillStyle = `rgba(255,205,110,${.2 + .3 * (.5 + .5 * Math.sin(t * 1.6 + w.p))})`;
+      sx.fillRect(w.x, w.y, 4, 6);
     }
   },
   fuse(path, t, heat, chars) {
@@ -111,7 +107,7 @@ const sky = {
     const fade = Math.max(0, 1 - age / 7);
     const fall = gravity(age, .29);
     for (const p of petals) {
-      for (let k = 0; k < 6; k++) {
+      for (let k = 0; k < 6; k += LOW ? 2 : 1) {
         const s = spread * p.v * (1 - k * .035);
         const x = c[0] + Math.cos(p.a) * s, y = c[1] + Math.sin(p.a) * s + fall * (1 - k * .06);
         this.dot(x, y, 2.4 - k * .25, p.hue, fade * (1 - k / 6) * (.7 + .3 * Math.sin(age * 18 + p.a * 9)));
@@ -120,7 +116,7 @@ const sky = {
     const fl = Math.max(0, 1 - age * 2.2);
     if (fl > 0) { const g = sx.createRadialGradient(c[0], c[1], 0, c[0], c[1], 260 * fl + 40);
       g.addColorStop(0, `rgba(255,235,190,${.55 * fl})`); g.addColorStop(1, "rgba(255,170,60,0)");
-      sx.fillStyle = g; sx.fillRect(0, 0, W, HORIZON); }
+      sx.fillStyle = g; sx.fillRect(c[0] - 300, c[1] - 300, 600, 600); }
   },
   bloom(shell, dt) {
     sx.globalCompositeOperation = "lighter";
@@ -129,7 +125,7 @@ const sky = {
     const fall = gravity(dt, .35) * .8;
     for (let i = 0; i < shell.n; i++) {
       const a = r() * TAU, v = .55 + r() * .45;
-      for (let j = 0; j < 4; j++) {
+      for (let j = 0; j < 4; j += LOW ? 2 : 1) {
         const s = spread * v * (1 - j * .05);
         this.dot(shell.x + Math.cos(a) * s, shell.y + Math.sin(a) * s + fall * (1 - j * .1), 2 - j * .35, shell.hue + r() * 20 - 10, fade * (1 - j / 4) * (.6 + .4 * Math.sin(dt * 25 + i)));
       }
@@ -140,7 +136,7 @@ const sky = {
     sx.globalCompositeOperation = "lighter";
     const k = age / branch.life, fade = Math.pow(Math.max(0, 1 - k), 1.2);
     const R = 330 * branch.speed;
-    for (let j = 0; j < 12; j++) {
+    for (let j = 0; j < 12; j += LOW ? 2 : 1) {
       const ag = Math.max(age - j * .05, 0);
       const s = R * (1 - Math.exp(-ag * 1.1)) * .85;
       const fl = gravity(ag, .29) * 1.5;
@@ -151,14 +147,15 @@ const sky = {
   reflect(phase) {
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = "#05060d"; ctx.fillRect(0, 0, W, 1080);
-    ctx.drawImage(sceneC, 0, 0);
+    ctx.drawImage(sceneC, 0, 0, W, HORIZON);
     const wh = 1080 - HORIZON;
     ctx.save(); ctx.globalAlpha = .38;
-    for (let y = 0; y < wh; y += 3) {
-      const src = HORIZON - 1 - y * (HORIZON / wh > 1 ? 1 : 1);
+    const ST = LOW ? 6 : 3;
+    for (let y = 0; y < wh; y += ST) {
+      const src = HORIZON - ST - y;
       if (src < 0) break;
       const off = Math.sin(y * .09 + phase * 3) * (2 + y * .03);
-      ctx.drawImage(sceneC, 0, src, W, 3, off, HORIZON + y, W, 3);
+      ctx.drawImage(sceneC, 0, src * Q, W * Q, ST * Q, off, HORIZON + y, W, ST);
     }
     ctx.restore();
     const fg = ctx.createLinearGradient(0, HORIZON, 0, 1080);
@@ -203,6 +200,28 @@ function fireworks(t) {
   }
 }
 
+// ---------- Fondo fijo (ciudad y estrellas), dibujado una sola vez ----------
+const bgC = document.createElement("canvas");
+bgC.width = Math.round(W * Q); bgC.height = Math.round(HORIZON * Q);
+const twinkle = [];
+(function () {
+  const g2 = bgC.getContext("2d"); g2.scale(Q, Q);
+  const g = g2.createLinearGradient(0, 0, 0, HORIZON);
+  g.addColorStop(0, "#03040a"); g.addColorStop(.7, "#0a1030"); g.addColorStop(1, "#1d2150");
+  g2.fillStyle = g; g2.fillRect(0, 0, W, HORIZON);
+  g2.fillStyle = "rgba(255,255,255,.55)";
+  for (const s of stars) g2.fillRect(s.x, s.y, s.r, s.r);
+  let n = 0;
+  for (const b of buildings) {
+    g2.fillStyle = "#06070f"; g2.fillRect(b.x, HORIZON - b.h, b.w, b.h);
+    for (const w of b.win) {
+      g2.fillStyle = w.on ? "rgba(255,205,110,.45)" : "rgba(255,205,110,.1)";
+      g2.fillRect(w.x, w.y, 4, 6);
+      if (w.on && n++ % 5 === 0) twinkle.push(w);
+    }
+  }
+})();
+
 // ---------- Toques: cada uno lanza un cohete nuevo ----------
 const bursts = []; let touched = false;
 const clock = () => performance.now() / 1000;
@@ -212,16 +231,19 @@ cv.addEventListener("pointerdown", e => {
   const y = Math.min((e.clientY - r.top) / r.height * 1080, HORIZON - 60);
   touched = true;
   bursts.push({x, y, t0: clock(), hue: Math.random() * 360, seed: Math.floor(Math.random() * 1e6), size: 130 + Math.random() * 60});
-  if (bursts.length > 30) bursts.shift();
+  if (bursts.length > (LOW ? 10 : 30)) bursts.shift();
 });
 
 // ---------- Bucle ----------
 let start = performance.now();
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let last = 0;
 function loop(now) {
+  requestAnimationFrame(loop);
+  if (now - last < 14) return; // limita a ~60 cuadros por segundo
+  last = now;
   const t = reduce ? 15 : ((now - start) / 1000) % LENGTH;
   fireworks(t);
-  requestAnimationFrame(loop);
 }
 (document.fonts ? document.fonts.load("italic 500 40px 'Cormorant Garamond'").catch(() => {}) : Promise.resolve())
   .then(() => { start = performance.now(); requestAnimationFrame(loop); });
